@@ -359,7 +359,7 @@
     s.finance.monthlyChecks = (raw.finance && raw.finance.monthlyChecks) || {};
     s.weeklyReviews = raw.weeklyReviews && typeof raw.weeklyReviews === 'object' ? raw.weeklyReviews : {};
     s.pixels = raw.pixels && typeof raw.pixels === 'object' ? raw.pixels : {};
-    s.meta = Object.assign({ lastBackupAt: null, dismissedRollovers: {} }, raw.meta || {});
+    s.meta = Object.assign({ lastBackupAt: null, updatedAt: null, dismissedRollovers: {} }, raw.meta || {});
     s.version = 3;
     return s;
   }
@@ -374,8 +374,12 @@
     return createStarterState();
   }
 
-  function saveState(state, onError) {
+  function saveState(state, onError, opts) {
     try {
+      if (!state.meta) state.meta = { lastBackupAt: null, updatedAt: null, dismissedRollovers: {} };
+      if (!opts || !opts.preserveUpdatedAt) {
+        state.meta.updatedAt = new Date().toISOString();
+      }
       localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
       return true;
     } catch (err) {

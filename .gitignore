@@ -1,0 +1,6 @@
+# Local Supabase credentials (never commit real keys; use src/config.example.js as template)
+src/config.js
+
+# OS & editor clutter
+.DS_Store
+Thumbs.db

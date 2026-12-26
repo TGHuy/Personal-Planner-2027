@@ -32,12 +32,127 @@
     activeNoteId: (state.notes && state.notes[0] && state.notes[0].id) || null,
     noteSearch: '',
     draggingEventId: null,
+    showSyncConfig: false,
+    moreTodayOpen: false,
   };
 
-  function save() {
+  function save(opts) {
     S.saveState(state, () => {
       toast('Warning: Browser storage is full or blocked — please export a JSON backup!');
-    });
+    }, opts);
+    if ((!opts || !opts.skipSync) && global.PlannerSync) {
+      global.PlannerSync.schedulePush();
+    }
+  }
+
+  function updateSyncBadge() {
+    const btn = document.getElementById('sync-status-btn');
+    const lbl = document.getElementById('sync-status-label');
+    if (!btn || !lbl || !global.PlannerSync) return;
+    const snap = global.PlannerSync.getSnapshot();
+    const info = snap.badge;
+    lbl.textContent = info.label;
+    btn.classList.remove('is-muted', 'is-blue', 'is-green', 'is-coral');
+    btn.classList.add(`is-${info.tone}`);
+    btn.title = snap.lastError ? `Sync error: ${snap.lastError}` : `${info.label} — click to manage Cloud Sync`;
+  }
+
+  function openSyncConflictModal(conflict) {
+    const remoteDt = conflict.remoteUpdatedAt ? new Date(conflict.remoteUpdatedAt).toLocaleString('en-AU') : 'newer';
+    const localDt = conflict.localUpdatedAt ? new Date(conflict.localUpdatedAt).toLocaleString('en-AU') : 'this device';
+    openModal(`
+      <div class="card-head" style="margin-bottom:0;">
+        <span class="micro-label">Cloud Sync Conflict</span>
+        <button class="mini-icon-btn" data-action="close-modal">×</button>
+      </div>
+      <div style="font-size:0.84rem;color:var(--text-dim);line-height:1.5;">
+        A newer cloud backup (${esc(remoteDt)}) was found while this device also has unsynced local edits (${esc(localDt)}).
+      </div>
+      <div style="font-size:0.74rem;color:var(--text-muted);">
+        Choosing <strong>Use Cloud</strong> automatically saves a 1-click local backup in Me so nothing is lost.
+      </div>
+      <div style="display:flex;justify-content:flex-end;gap:8px;flex-wrap:wrap;padding-top:4px;">
+        <button type="button" class="pill-btn" data-action="sync-resolve-local">Keep This Device &amp; Push</button>
+        <button type="button" class="pill-btn pill-btn-blue" data-action="sync-resolve-cloud">Use Cloud (Save Local Backup)</button>
+      </div>
+    `);
+  }
+
+  function renderSyncCard() {
+    const snap = global.PlannerSync ? global.PlannerSync.getSnapshot() : {
+      configured: false, configSource: 'none', configUrl: '', status: 'unconfigured',
+      user: null, lastError: '', badge: { label: 'Offline (Local only)', tone: 'muted' },
+    };
+    const showCfgForm = !snap.configured || ui.showSyncConfig;
+
+    return `
+      <section class="bento-card" id="cloud-sync-card" style="gap:12px;margin-bottom:14px;">
+        <div class="card-head" style="margin-bottom:0;">
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+            <span class="micro-label">Cloud Sync · PC ↔ Phone (Supabase)</span>
+            <span class="sync-badge is-${snap.badge.tone}" style="pointer-events:none;">
+              <span class="sync-dot"></span>
+              <span>${esc(snap.badge.label)}</span>
+            </span>
+          </div>
+          <div style="display:flex;gap:6px;align-items:center;">
+            ${snap.configured ? `<button type="button" class="pill-btn" data-action="toggle-sync-config">${showCfgForm ? 'Hide Config' : 'Config'}</button>` : ''}
+          </div>
+        </div>
+
+        ${snap.lastError ? `<div style="font-size:0.78rem;color:var(--coral);">Error: ${esc(snap.lastError)}</div>` : ''}
+
+        ${
+          snap.user
+            ? `
+              <div class="sync-auth-row">
+                <span style="font-size:0.82rem;color:var(--text-dim);">Signed in as <strong style="color:var(--text);">${esc(snap.user.email || 'Account')}</strong></span>
+                <button type="button" class="pill-btn pill-btn-blue" data-action="sync-now">Sync Now</button>
+                <button type="button" class="pill-btn" data-action="sync-sign-out">Sign Out</button>
+                ${hasUndoSnapshot() ? `<button type="button" class="pill-btn" style="color:var(--green);" data-action="undo-snapshot">Restore previous local backup</button>` : ''}
+              </div>
+            `
+            : snap.configured
+            ? `
+              <div style="font-size:0.8rem;color:var(--text-dim);">Sign in on PC and phone with the same account to sync automatically (localStorage always stays instant &amp; offline-first).</div>
+              <div class="sync-auth-row">
+                <button type="button" class="pill-btn pill-btn-gold" id="sync-google-btn" data-action="sync-google">Sign in with Google</button>
+                <form id="sync-magic-form" class="sync-magic-form">
+                  <input type="email" name="email" class="ghost-input" placeholder="Or email for Magic Link..." required />
+                  <button type="submit" class="pill-btn pill-btn-blue">Send Link</button>
+                </form>
+              </div>
+            `
+            : `
+              <div style="font-size:0.8rem;color:var(--text-dim);line-height:1.5;">
+                Running in <strong>Offline (Local only)</strong> mode. Paste your Supabase Project URL and <code>anon</code> public key below (or into gitignored <code>src/config.js</code>) to enable secure single-user RLS sync. See <code>SETUP_SYNC.md</code>.
+              </div>
+            `
+        }
+
+        ${
+          showCfgForm
+            ? `
+              <form id="sync-config-form" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:8px;padding-top:4px;border-top:1px solid var(--border);">
+                <div>
+                  <div class="micro-label" style="margin-bottom:4px;">Supabase Project URL</div>
+                  <input type="url" name="url" class="ghost-input" value="${esc(snap.configUrl)}" placeholder="https://your-project.supabase.co" required />
+                </div>
+                <div>
+                  <div class="micro-label" style="margin-bottom:4px;">Supabase Anon Public Key (RLS Protected)</div>
+                  <input type="password" name="anonKey" class="ghost-input" placeholder="eyJ..." required />
+                </div>
+                <div style="grid-column:1/-1;display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+                  <button type="submit" class="pill-btn pill-btn-blue">Save Connection Locally</button>
+                  ${snap.configSource === 'local' ? `<button type="button" class="pill-btn" style="color:var(--coral);" data-action="sync-clear-config">Disconnect</button>` : ''}
+                  <span style="font-size:0.72rem;color:var(--text-muted);">Never use service_role keys. Stored in this browser's localStorage only.</span>
+                </div>
+              </form>
+            `
+            : ''
+        }
+      </section>
+    `;
   }
 
   function snapshotForUndo() { S.snapshotForUndo(state); }
@@ -528,7 +643,6 @@
     syncRecurringForWeek(iso);
     const day = ensureDay(iso);
     const score = computeDailyScore(iso);
-    const scoreMood = score >= 80 ? 'Radiant momentum!' : score >= 55 ? 'Strong & steady' : score >= 25 ? 'Building rhythm' : 'Fresh canvas';
     const dayMode = getDayMode(iso);
     const dayModeLabel = dayMode === 'wfh' ? 'WFH · Study AM' : dayMode === 'office' ? 'Office · Gym AM' : 'Weekend';
 
@@ -537,10 +651,15 @@
       .sort((a, b) => a.startHour - b.startHour);
     const doneEvents = todayEvents.filter((e) => e.done).length;
 
-    // Time-aware "Next up" message
+    // Auto time-of-day awareness (Morning < 11am, Evening >= 8pm)
     const now = new Date();
-    const nowDec = now.getHours() + now.getMinutes() / 60;
+    const hrNow = now.getHours();
+    const nowDec = hrNow + now.getMinutes() / 60;
     const isActualToday = iso === D.today();
+    const isEvening = isActualToday && hrNow >= 20;
+    const isSunday = D.dayOfWeekIdx(iso) === 6;
+    const greetWord = hrNow < 12 ? 'Good morning' : hrNow < 18 ? 'Good afternoon' : 'Good evening';
+
     let nextUpHtml = '';
     if (isActualToday) {
       const currentEv = todayEvents.find((e) => !e.done && nowDec >= e.startHour && nowDec < e.startHour + (e.duration || 1));
@@ -550,8 +669,8 @@
         nextUpHtml = `Now: <strong>${esc(currentEv.title)}</strong> (until ${D.formatHourFull(currentEv.startHour + (currentEv.duration || 1))}).`;
       } else if (upcomingEv) {
         nextUpHtml = `Next up: <strong>${esc(upcomingEv.title)}</strong> at ${D.formatHourFull(upcomingEv.startHour)}.`;
-      } else if (nowDec >= 21) {
-        nextUpHtml = `Wind-down: In bed <strong>9:45 pm</strong> · Lights out <strong>10:00 pm</strong> (5 cycles → 5:30 am).`;
+      } else if (isEvening) {
+        nextUpHtml = `Evening wrap-up · In bed <strong>9:45 pm</strong> · Lights out <strong>10:00 pm</strong> (5 cycles → 5:30 am).`;
       } else if (pastOpenEv) {
         nextUpHtml = `Earlier open: <strong>${esc(pastOpenEv.title)}</strong> (${D.formatHourFull(pastOpenEv.startHour)}).`;
       } else {
@@ -561,592 +680,431 @@
       const firstOpen = todayEvents.find((e) => !e.done);
       nextUpHtml = firstOpen
         ? `First up: <strong>${esc(firstOpen.title)}</strong> at ${D.formatHourFull(firstOpen.startHour)}.`
-        : 'Open day — click Week to apply your hybrid template.';
+        : 'Open day — switch to Week to apply your Hybrid Template.';
     }
 
-    const curDt = D.parse(iso);
-    let yearLabel = '';
-    let yearPct = 0;
-    if (curDt.getFullYear() < 2027) {
-      const diffDays = Math.max(0, Math.round((new Date(2027, 0, 1) - curDt) / 86400000));
-      yearLabel = `${diffDays} ${diffDays === 1 ? 'day' : 'days'} to 2027`;
-      yearPct = Math.round(((365 - diffDays) / 365) * 100);
-    } else {
-      const dayOfYear = Math.floor((curDt - new Date(2027, 0, 1)) / 86400000) + 1;
-      yearLabel = `Day ${dayOfYear} of 365`;
-      yearPct = Math.round((dayOfYear / 365) * 100);
-    }
-
-    const hrNow = now.getHours();
-    const greetWord = hrNow < 12 ? 'Good morning' : hrNow < 18 ? 'Good afternoon' : 'Good evening';
-
-    const r = 46;
+    // Score mini ring SVG math
+    const r = 32;
     const circ = 2 * Math.PI * r;
     const dashOffset = circ * (1 - score / 100);
 
-    const wGoal = state.profile.waterGoal || 8;
-    const wPct = Math.min(100, Math.round(((day.water || 0) / wGoal) * 100));
-
-    // REAL Sleep average (only logged days!)
+    // Quick Log real metrics (no fake defaults)
     const weekDates = D.weekDates(iso);
-    const dows = ['M', 'T', 'W', 'T', 'F', 'S', 'S'];
+    const wGoal = state.profile.waterGoal || 8;
     const sleepEntries = weekDates.map((d) => (state.days[d] && typeof state.days[d].sleep === 'number' ? state.days[d].sleep : null));
     const loggedSleeps = sleepEntries.filter((v) => v !== null);
     const sleepAvg = loggedSleeps.length ? (loggedSleeps.reduce((s, v) => s + v, 0) / loggedSleeps.length).toFixed(1) : null;
     const sleepCycleBadge = day.sleep == null
-      ? 'Tap +0.5 to log'
+      ? 'Not logged'
       : day.sleep >= 7.5
       ? '5 cycles ✓'
       : day.sleep >= 6.0
       ? '4 cycles (min)'
       : 'Short night';
 
-    // REAL Weekly Reading sum
+    const moveGoal = state.profile.moveGoal || 45;
     const rGoal = state.profile.readingGoal || 20;
     const rPages = day.readingPages || 0;
-    const rPct = Math.min(100, Math.round((rPages / rGoal) * 100));
-    const rLeft = Math.max(0, rGoal - rPages);
     const weeklyReadingTotal = weekDates.reduce((sum, d) => sum + ((state.days[d] && state.days[d].readingPages) || 0), 0);
-
     const doneHabits = state.habits.filter((h) => h.completions[iso]).length;
     const openTodos = state.todos.filter((t) => !t.done).length;
     const doneTodos = state.todos.filter((t) => t.done).length;
+
+    // 1-line Meal Prep lunch pill
+    const dowKeys = ['mon', 'tue', 'wed', 'thu', 'fri'];
+    const mealSlot = state.mealPrep.slots[dowKeys[D.dayOfWeekIdx(iso)]];
+    const mealPillText = mealSlot && mealSlot.lunch
+      ? `Lunch: ${mealSlot.lunch}`
+      : 'Meal Prep: Sun 90m · Wed 45m';
+
+    // Conditional Payday Reminder (ONLY during 13th–15th if configured & unchecked)
+    const fin = computeFinance();
+    const showPaydayStrip = fin.configured && fin.inPayday && (!fin.curMonthChecks.rent || !fin.curMonthChecks.savings || !fin.curMonthChecks.bills);
+
+    // Rollover banner (only when yesterday has unfinished items)
+    const rollover = getYesterdayUnfinished();
 
     const archiveEntries = Object.keys(state.days)
       .filter((k) => state.days[k] && state.days[k].oneLine && state.days[k].oneLine.trim())
       .sort()
       .reverse()
-      .slice(0, 6);
+      .slice(0, 5);
 
     const featuredGoal = state.goals.find((g) => g.featured) || state.goals[0];
-    const totalMs = state.goals.reduce((s, g) => s + (g.milestones ? g.milestones.length : 0), 0);
-    const doneMs = state.goals.reduce((s, g) => s + (g.milestones ? g.milestones.filter((m) => m.done).length : 0), 0);
-    const goalOverallPct = totalMs ? Math.round((doneMs / totalMs) * 100) : 0;
-    const statusWord = goalOverallPct >= 65 ? 'CRUSHING' : goalOverallPct >= 20 ? 'STEADY' : 'BUILDING';
-
     const top3Placeholders = ['The one thing', 'Then this', 'And this'];
-    const moodLabels = ['Rough', 'Low', 'Okay', 'Good', 'Great'];
-    const energyLabels = ['Empty', 'Low', 'Steady', 'High', 'Full'];
+    const moodLabels = ['1', '2', '3', '4', '5'];
 
-    function signalBarsHtml(level) {
-      return `<span class="signal-bars">${[1, 2, 3, 4, 5]
-        .map((n) => `<span class="signal-bar ${n <= level ? 'is-lit' : ''}" style="height:${3 + n * 2.2}px;"></span>`)
-        .join('')}</span>`;
-    }
-
-    const rollover = getYesterdayUnfinished();
-    const isSunday = D.dayOfWeekIdx(iso) === 6;
-
-    const modeBar = `
-      <div class="today-mode-bar">
-        <div class="seg-tabs" role="tablist" aria-label="Today focus mode">
-          <button class="seg-tab ${ui.todayMode === 'morning' ? 'is-active' : ''}" data-action="set-today-mode" data-mode="morning">6 AM Plan</button>
-          <button class="seg-tab ${ui.todayMode === 'full' ? 'is-active' : ''}" data-action="set-today-mode" data-mode="full">Full Day</button>
-          <button class="seg-tab ${ui.todayMode === 'evening' ? 'is-active' : ''}" data-action="set-today-mode" data-mode="evening">9 PM Wrap</button>
-        </div>
-        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
-          <button class="day-mode-badge is-${dayMode}" data-action="cycle-today-mode" title="Click to toggle Office / WFH / Weekend">${dayModeLabel}</button>
-          <button class="pill-btn ${isSunday ? 'pill-btn-gold' : ''}" id="open-sunday-reset-btn" data-action="open-sunday-reset">${isSunday ? '★ Sunday Reset (2m)' : 'Sunday Reset'}</button>
-        </div>
-      </div>
-      ${
-        rollover
-          ? `
-            <div class="rollover-banner" id="rollover-banner">
-              <div style="font-size:0.84rem;">
-                <strong>${rollover.total} unfinished item${rollover.total > 1 ? 's' : ''}</strong> from ${esc(D.shortDay(rollover.yest))} (${D.auDate(rollover.yest)}) — carry forward?
-              </div>
-              <div style="display:flex;gap:8px;">
-                <button class="pill-btn pill-btn-gold" id="rollover-accept-btn" data-action="accept-rollover">Roll Over</button>
-                <button class="pill-btn" data-action="dismiss-rollover">Dismiss</button>
-              </div>
-            </div>
-          `
-          : ''
-      }
-    `;
-
-    const heroCard = `
-      <div class="bento-card">
-        <div class="hero-date-top">
-          <div>
-            <div class="hero-date-big display-num">${esc(D.heroDate(iso))}</div>
-            <div style="font-size:0.72rem;color:var(--text-muted);margin-top:3px;" class="tabular">${D.auDate(iso)}</div>
-          </div>
-          <div class="hero-day-nav">
-            <button class="mini-icon-btn" data-action="shift-day" data-delta="-1" title="Previous day" aria-label="Previous day">‹</button>
-            <button class="mini-icon-btn" data-action="jump-today" title="Jump to today" aria-label="Today">•</button>
-            <button class="mini-icon-btn" data-action="shift-day" data-delta="1" title="Next day" aria-label="Next day">›</button>
-          </div>
-        </div>
-        <div class="hero-greeting">${greetWord}, ${esc(state.profile.name)}.</div>
-        <div class="hero-next-up">${nextUpHtml}</div>
-        <div class="hero-year-bar">
-          <div class="hero-year-meta tabular">
-            <span>${esc(yearLabel)}</span>
-            <span>${esc(D.monthYear(iso))}</span>
-          </div>
-          <div class="thin-track"><div class="thin-fill" style="width:${yearPct}%;"></div></div>
-        </div>
-      </div>
-    `;
-
-    const scoreCard = `
-      <div class="bento-card score-card">
-        <div class="micro-label">Daily Score</div>
-        <div class="score-ring-wrap">
-          <svg class="score-ring-svg" viewBox="0 0 112 112">
-            <circle class="score-ring-bg" cx="56" cy="56" r="${r}" />
-            <circle class="score-ring-val" cx="56" cy="56" r="${r}" stroke-dasharray="${circ.toFixed(1)}" stroke-dashoffset="${dashOffset.toFixed(1)}" />
-          </svg>
-          <div class="score-ring-text">
-            <span class="score-pct display-num" id="daily-score-pct">${score}%</span>
-            <span class="score-sub">today</span>
-          </div>
-        </div>
-        <div class="score-mood-text">${scoreMood}</div>
-      </div>
-    `;
-
-    const brainCard = `
-      <div class="bento-card">
-        <div class="card-head" style="margin-bottom:8px;">
-          <span class="micro-label">Brain Dump</span>
-          <span class="micro-meta">1 line each · 24h &amp; 30m ok</span>
-        </div>
-        <textarea id="brain-dump-input" class="brain-textarea" placeholder="gym every mon wed fri 6am 1.5h&#10;dentist 14:30 45m&#10;buy chicken, rice, broccolini"></textarea>
-        <div class="brain-footer">
-          <div class="chip-row">
-            <button type="button" class="suggest-chip" data-action="insert-chip" data-text="self study every tue thu 6:30am 1.5h">WFH study 6:30am</button>
-            <button type="button" class="suggest-chip" data-action="insert-chip" data-text="wed meal prep wed 6pm 45m">Wed prep 45m</button>
-          </div>
-          <button type="button" class="pill-btn pill-btn-blue" id="sort-brain-btn" data-action="sort-brain-dump">Sort it</button>
-        </div>
-      </div>
-    `;
-
-    const top3Card = `
-      <div class="bento-card">
-        <div class="card-head" style="margin-bottom:8px;">
-          <span class="micro-label">Top 3</span>
-          <span class="micro-meta tabular">${day.top3.filter((p) => p.done).length}/3</span>
-        </div>
-        <div class="top3-list">
-          ${day.top3
-            .map(
-              (p, i) => `
-                <div class="top3-row ${p.done ? 'is-done' : ''}">
-                  <button class="circle-check ${p.done ? 'is-done' : ''}" data-action="toggle-top3" data-idx="${i}" aria-label="Toggle priority ${i + 1}">${checkSvg}</button>
-                  <input type="text" class="top3-input" data-top3-idx="${i}" value="${esc(p.text)}" placeholder="${top3Placeholders[i]}" />
-                </div>
-              `
-            )
-            .join('')}
-        </div>
-      </div>
-    `;
-
-    const planCard = `
-      <div class="bento-card">
-        <div class="card-head">
-          <span class="micro-label">Today's Plan</span>
-          <span class="micro-meta tabular">${doneEvents} of ${todayEvents.length} · click to edit</span>
-        </div>
-        <div class="plan-list" style="margin-bottom:12px;">
-          ${
-            todayEvents.length
-              ? todayEvents
-                  .map((ev) => {
-                    const a = getArea(ev.area);
-                    return `
-                      <div class="plan-row ${ev.done ? 'is-done' : ''}">
-                        <button class="circle-check ${ev.done ? 'is-done' : ''}" data-action="toggle-event" data-id="${esc(ev.id)}" aria-label="Toggle ${esc(ev.title)}">${checkSvg}</button>
-                        <button class="plan-row-main" data-action="edit-event" data-id="${esc(ev.id)}" title="Click to edit time or details">
-                          <span class="plan-time">${D.formatHourFull(ev.startHour)}</span>
-                          <span class="row-title">${esc(ev.title)}</span>
-                        </button>
-                        <span class="tag-pill" style="color:${a.color};border-color:${a.color}33;">${a.tag}</span>
-                        <button class="row-action-btn" data-action="delete-event" data-id="${esc(ev.id)}" title="Remove">×</button>
-                      </div>
-                    `;
-                  })
-                  .join('')
-              : `<div class="empty-hint">Open schedule. Add a timed block below or apply your Hybrid Template in Week.</div>`
-          }
-        </div>
-        <form id="today-plan-form">
-          <input type="text" id="today-plan-input" class="ghost-input" placeholder="Add to today: evening study 19:30 1h" />
-        </form>
-      </div>
-    `;
-
-    const todoCard = `
-      <div class="bento-card">
-        <div class="card-head">
-          <span class="micro-label">The List</span>
-          <span class="micro-meta tabular">${openTodos} open · ${doneTodos} done</span>
-        </div>
-        <form id="todo-add-form" style="margin-bottom:10px;">
-          <input type="text" id="todo-add-input" class="ghost-input" placeholder="Add a thing with no time on it" />
-        </form>
-        <div class="todo-list">
-          ${
-            state.todos.length
-              ? state.todos
-                  .map((td) => {
-                    const a = getArea(td.area);
-                    return `
-                      <div class="todo-row ${td.done ? 'is-done' : ''}">
-                        <button class="circle-check ${td.done ? 'is-done' : ''}" data-action="toggle-todo" data-id="${esc(td.id)}" aria-label="Toggle ${esc(td.title)}">${checkSvg}</button>
-                        <span class="row-title">${esc(td.title)}</span>
-                        <button class="tag-pill" data-action="cycle-todo-area" data-id="${esc(td.id)}" title="Click to change category" style="color:${a.color};border-color:${a.color}40;">${a.tag}</button>
-                        <button class="row-action-btn" data-action="todo-to-today" data-id="${esc(td.id)}" title="Schedule into next free slot today">+</button>
-                        <button class="row-action-btn" data-action="delete-todo" data-id="${esc(td.id)}" title="Remove">×</button>
-                      </div>
-                    `;
-                  })
-                  .join('')
-              : `<div class="empty-hint">Clear inbox. Dump untimed errands or side-project tasks above.</div>`
-          }
-        </div>
-      </div>
-    `;
-
-    const waterCard = `
-      <div class="bento-card">
-        <div class="card-head">
-          <span class="micro-label">Water</span>
-          <span class="micro-meta tabular">${wPct}%</span>
-        </div>
-        <div class="water-widget-body">
-          <div class="water-glass-outer" aria-hidden="true">
-            <div class="water-liquid" style="height:${wPct}%;"></div>
-          </div>
-          <div class="water-stats">
-            <div class="water-count display-num">${day.water || 0}<span>/${wGoal}</span></div>
-            <div class="dot-strip">
-              ${Array.from({ length: wGoal }, (_, i) => `<span class="dot-pip ${i < (day.water || 0) ? 'is-lit' : ''}"></span>`).join('')}
-            </div>
-            <div class="stepper-row">
-              <button class="pill-btn" data-action="step-water" data-delta="-1" aria-label="Decrease water">−</button>
-              <button class="pill-btn" id="water-plus-btn" data-action="step-water" data-delta="1" aria-label="Add cup of water">+</button>
-            </div>
-          </div>
-        </div>
-      </div>
-    `;
-
-    const sleepCard = `
-      <div class="bento-card">
-        <div class="card-head">
-          <span class="micro-label">Sleep · 5:30 AM Anchor</span>
-          <span class="micro-meta tabular">${sleepAvg ? `avg ${sleepAvg}h (${loggedSleeps.length}d)` : 'no logs yet'}</span>
-        </div>
-        <div style="display:flex;align-items:baseline;justify-content:space-between;gap:8px;">
-          <div>
-            <div class="display-num" style="font-size:2rem;font-weight:700;line-height:1;">${day.sleep != null ? `${day.sleep.toFixed(1)}h` : '—'}</div>
-            <div style="font-size:0.7rem;color:${day.sleep >= 7.5 ? 'var(--green)' : day.sleep >= 6 ? 'var(--gold)' : 'var(--text-muted)'};margin-top:2px;">${sleepCycleBadge}</div>
-          </div>
-          <div class="stepper-row">
-            <button class="pill-btn" data-action="step-sleep" data-delta="-0.5">−0.5</button>
-            <button class="pill-btn" data-action="step-sleep" data-delta="0.5">+0.5</button>
-          </div>
-        </div>
-        <div class="sleep-bars">
-          ${weekDates
-            .map((d, i) => {
-              const val = sleepEntries[i];
-              const hPct = val != null ? Math.max(16, Math.min(100, Math.round((val / 10) * 100))) : 10;
-              return `
-                <div class="sleep-col" title="${D.shortDay(d)} (${D.auDate(d)}): ${val != null ? `${val.toFixed(1)}h` : 'Not logged'}">
-                  <div class="sleep-bar ${d === iso && val != null ? 'is-today' : ''}" style="height:${hPct}%;${val == null ? 'opacity:0.25;' : ''}"></div>
-                  <span class="sleep-dow">${dows[i]}</span>
-                </div>
-              `;
-            })
-            .join('')}
-        </div>
-        <div class="sleep-cue-strip">
-          <span class="sleep-cue-pill">5 cyc (7.5h): bed 9:45 · out 10:00</span>
-          <span class="sleep-cue-pill">4 cyc (6h): bed 11:15 · out 11:30</span>
-        </div>
-      </div>
-    `;
-
-    const moveCard = `
-      <div class="bento-card">
-        <div class="card-head">
-          <span class="micro-label">Move</span>
-          <span class="micro-meta tabular">goal ${state.profile.moveGoal || 45} min</span>
-        </div>
-        <div class="display-num" style="font-size:2.2rem;font-weight:700;line-height:1;margin-bottom:8px;">${day.move || 0} <span style="font-size:0.9rem;color:var(--text-muted);font-family:inherit;font-weight:500;">min</span></div>
-        <div class="thin-track" style="margin-bottom:12px;"><div class="thin-fill" style="width:${Math.min(100, Math.round(((day.move || 0) / (state.profile.moveGoal || 45)) * 100))}%;"></div></div>
-        <div class="stepper-row" style="margin-top:auto;">
-          <button class="pill-btn" data-action="step-move" data-delta="-10">−10</button>
-          <button class="pill-btn" data-action="step-move" data-delta="-5">−5</button>
-          <button class="pill-btn" data-action="step-move" data-delta="5">+5</button>
-          <button class="pill-btn" id="move-plus10-btn" data-action="step-move" data-delta="10">+10</button>
-        </div>
-      </div>
-    `;
-
-    const habitsCard = `
-      <div class="bento-card">
-        <div class="card-head">
-          <span class="micro-label">Habits</span>
-          <span class="micro-meta tabular">${doneHabits}/${state.habits.length} today</span>
-        </div>
-        <div class="habit-mini-list">
-          ${
-            state.habits.length
-              ? state.habits
-                  .map((h) => {
-                    const done = !!h.completions[iso];
-                    return `
-                      <div class="habit-mini-row ${done ? 'is-done' : ''}">
-                        <button class="circle-check blue-check ${done ? 'is-done' : ''}" data-action="toggle-habit" data-id="${esc(h.id)}" aria-label="Toggle ${esc(h.name)}">${checkSvg}</button>
-                        <button class="habit-mini-name" style="text-align:left;" data-action="edit-habit" data-id="${esc(h.id)}" title="Click to rename">${esc(h.name)}</button>
-                        <div class="habit-dots">
-                          ${weekDates.map((d) => `<span class="habit-dot ${h.completions[d] ? 'is-on' : ''}"></span>`).join('')}
-                        </div>
-                        <button class="row-action-btn" data-action="delete-habit" data-id="${esc(h.id)}" title="Delete habit">×</button>
-                      </div>
-                    `;
-                  })
-                  .join('')
-              : `<div class="empty-hint">Add 3–4 daily anchors below.</div>`
-          }
-        </div>
-        <form id="quick-habit-form" style="margin-top:auto;padding-top:10px;">
-          <input type="text" id="quick-habit-input" class="ghost-input" style="padding:6px 9px;font-size:0.76rem;" placeholder="+ Add daily habit..." />
-        </form>
-      </div>
-    `;
-
-    const readingCard = `
-      <div class="bento-card">
-        <div class="card-head">
-          <span class="micro-label">Reading</span>
-          <span class="micro-meta">today</span>
-        </div>
-        <input type="text" id="book-title-input" style="border:none;background:transparent;font-size:0.84rem;font-weight:600;color:var(--gold);margin-bottom:4px;padding:0;" value="${esc(state.profile.currentBook || 'Atomic Habits')}" aria-label="Current book title" />
-        <div class="display-num" style="font-size:1.75rem;font-weight:700;line-height:1.1;">${rPages} <span style="font-size:0.95rem;color:var(--text-muted);font-family:inherit;font-weight:500;">/ ${rGoal} pages</span></div>
-        <div class="thin-track" style="margin:8px 0 6px;"><div class="thin-fill" style="width:${rPct}%;"></div></div>
-        <div style="font-size:0.73rem;color:var(--text-muted);margin-bottom:10px;" class="tabular">${rLeft} to go · ${weeklyReadingTotal} this week</div>
-        <div class="stepper-row" style="margin-top:auto;">
-          <button class="pill-btn" data-action="step-reading" data-delta="-5">−5</button>
-          <button class="pill-btn" data-action="step-reading" data-delta="-1">−1</button>
-          <button class="pill-btn" id="read-plus1-btn" data-action="step-reading" data-delta="1">+1</button>
-          <button class="pill-btn" id="read-plus5-btn" data-action="step-reading" data-delta="5">+5</button>
-        </div>
-      </div>
-    `;
-
-    const checkinCard = `
-      <div class="bento-card">
-        <div class="card-head">
-          <span class="micro-label">Check-In</span>
-          <span class="micro-meta">Mood &amp; Energy</span>
-        </div>
-        <div class="checkin-group">
-          <div>
-            <div class="checkin-row-label">Mood</div>
-            <div class="checkin-options">
-              ${moodLabels
-                .map(
-                  (lbl, i) => `
-                    <button class="checkin-btn ${day.mood === i + 1 ? 'is-active' : ''}" data-action="set-checkin" data-field="mood" data-val="${i + 1}">
-                      ${signalBarsHtml(i + 1)}
-                      <span>${lbl}</span>
-                    </button>
-                  `
-                )
-                .join('')}
-            </div>
-          </div>
-          <div>
-            <div class="checkin-row-label">Energy</div>
-            <div class="checkin-options">
-              ${energyLabels
-                .map(
-                  (lbl, i) => `
-                    <button class="checkin-btn ${day.energy === i + 1 ? 'is-active' : ''}" data-action="set-checkin" data-field="energy" data-val="${i + 1}">
-                      ${signalBarsHtml(i + 1)}
-                      <span>${lbl}</span>
-                    </button>
-                  `
-                )
-                .join('')}
-            </div>
-          </div>
-        </div>
-      </div>
-    `;
-
-    const streaksCard = `
-      <div class="bento-card">
-        <div class="card-head">
-          <span class="micro-label">Streaks</span>
-          <span class="micro-meta">auto-counted days</span>
-        </div>
-        <div style="display:flex;flex-direction:column;gap:8px;margin-bottom:10px;">
-          ${
-            state.streaks.length
-              ? state.streaks
-                  .map((st) => {
-                    const days = streakDays(st);
-                    const best = Math.max(st.best || 0, days);
-                    const ladder = [7, 14, 30, 60, 100, 365];
-                    const nextG = ladder.find((n) => n > days) || days + 30;
-                    const toGo = Math.max(0, nextG - days);
-                    return `
-                      <div class="streak-item">
-                        <div class="streak-days-num display-num">${days}</div>
-                        <div class="streak-info">
-                          <button class="streak-title" style="text-align:left;" data-action="edit-streak" data-id="${esc(st.id)}" title="Click to edit">${esc(st.name)}</button>
-                          <div class="streak-sub tabular">${toGo}d to ${nextG} · best ${best}</div>
-                        </div>
-                        <button class="pill-btn" data-action="reset-streak" data-id="${esc(st.id)}">Slipped</button>
-                        <button class="row-action-btn" data-action="delete-streak" data-id="${esc(st.id)}" title="Delete streak">×</button>
-                      </div>
-                    `;
-                  })
-                  .join('')
-              : `<div class="empty-hint">Track a clean streak below (auto-counts each day).</div>`
-          }
-        </div>
-        <form id="streak-add-form" style="margin-top:auto;">
-          <input type="text" id="streak-add-input" class="ghost-input" placeholder="Start one: no takeaway lunch, no scrolling" />
-        </form>
-      </div>
-    `;
-
-    const oneLineCard = `
-      <div class="bento-card">
-        <div class="card-head">
-          <span class="micro-label">One Line A Day</span>
-          <span class="micro-meta">${esc(D.shortDay(iso))}</span>
+    const oneLineInline = `
+      <div class="calm-divider"></div>
+      <div class="calm-card-section">
+        <div class="card-head" style="margin-bottom:0;">
+          <span class="micro-label">Evening Line · ${esc(D.shortDay(iso))}</span>
+          <span class="micro-meta">Press Enter to save</span>
         </div>
         <form id="oneline-form">
-          <input type="text" id="oneline-input" class="ghost-input" value="${esc(day.oneLine || '')}" placeholder="What is worth remembering about today?" />
+          <input type="text" id="oneline-input" class="ghost-input" value="${esc(day.oneLine || '')}" placeholder="One line worth remembering about today..." />
         </form>
-        <div class="oneline-archive">
-          ${archiveEntries
-            .map(
-              (k) => `
-                <div class="oneline-entry">
-                  <span class="oneline-date">${esc(D.shortDateNum(k))}</span>
-                  <span>${esc(state.days[k].oneLine)}</span>
-                </div>
-              `
-            )
-            .join('')}
-        </div>
       </div>
     `;
 
-    const goalCard = `
-      <div class="bento-card">
-        <div class="card-head">
-          <span class="micro-label">2027 Spotlight</span>
-          <button class="pill-btn" data-tab="goals">All goals →</button>
-        </div>
-        <div class="goal-status-hero display-num">${statusWord}</div>
+    return `
+      <div class="calm-today-wrap">
         ${
-          featuredGoal
+          rollover
             ? `
-              <div style="font-size:0.95rem;font-weight:600;margin-top:10px;">${esc(featuredGoal.title)}</div>
-              <div style="margin-top:10px;display:flex;flex-direction:column;gap:6px;">
-                ${(featuredGoal.milestones || [])
-                  .slice(0, 2)
+              <div class="rollover-banner" id="rollover-banner" style="margin-bottom:0;">
+                <div style="font-size:0.84rem;">
+                  <strong>${rollover.total} unfinished item${rollover.total > 1 ? 's' : ''}</strong> from ${esc(D.shortDay(rollover.yest))} (${D.auDate(rollover.yest)}) — carry forward?
+                </div>
+                <div style="display:flex;gap:8px;">
+                  <button class="pill-btn pill-btn-gold" id="rollover-accept-btn" data-action="accept-rollover">Roll Over</button>
+                  <button class="pill-btn" data-action="dismiss-rollover">Dismiss</button>
+                </div>
+              </div>
+            `
+            : ''
+        }
+
+        ${
+          showPaydayStrip
+            ? `
+              <div class="payday-strip">
+                <div style="font-size:0.82rem;">
+                  <strong style="color:var(--green);">Payday Window (${fin.paydayStart}th–${fin.paydayEnd}th)</strong> · Save ${fmtAUD(fin.savingsMonthly)} (${fin.pct}%) · Weekly budget ${fmtAUD(fin.livingWeekly)}
+                </div>
+                <div style="display:flex;gap:6px;flex-wrap:wrap;">
+                  ${[['rent', 'Rent'], ['savings', `${fin.pct}% Saved`], ['bills', 'Bills']].map(([k, lbl]) => `
+                    <button class="pill-btn ${fin.curMonthChecks[k] ? 'pill-btn-gold' : ''}" data-action="toggle-payday-check" data-key="${k}">
+                      ${fin.curMonthChecks[k] ? '✓ ' : ''}${lbl}
+                    </button>
+                  `).join('')}
+                </div>
+              </div>
+            `
+            : ''
+        }
+
+        <!-- ZONE 1: Calm Hero + Universal Quick Capture -->
+        <section class="bento-card calm-hero-card">
+          <div class="calm-hero-top">
+            <div class="calm-hero-left">
+              <div class="calm-hero-date-row">
+                <div class="hero-date-big display-num" style="font-size:2.55rem;">${esc(D.heroDate(iso))}</div>
+                <div class="hero-day-nav">
+                  <button class="mini-icon-btn" data-action="shift-day" data-delta="-1" title="Previous day" aria-label="Previous day">‹</button>
+                  <button class="mini-icon-btn" data-action="jump-today" title="Jump to today" aria-label="Today">•</button>
+                  <button class="mini-icon-btn" data-action="shift-day" data-delta="1" title="Next day" aria-label="Next day">›</button>
+                </div>
+                <span style="font-size:0.75rem;color:var(--text-muted);" class="tabular">${D.auDate(iso)}</span>
+              </div>
+              <div class="hero-greeting" style="margin-top:2px;">${greetWord}, ${esc(state.profile.name)}.</div>
+              <div class="hero-next-up" style="margin-top:0;">${nextUpHtml}</div>
+              <div class="calm-hero-pills">
+                <button class="day-mode-badge is-${dayMode}" data-action="cycle-today-mode" title="Click to toggle Office / WFH / Weekend">${dayModeLabel}</button>
+                <button class="calm-lunch-pill" data-action="open-meals-tab" title="Open Weekly Meal Prep & Groceries">${esc(mealPillText)} →</button>
+                <button class="calm-lunch-pill" id="open-sunday-reset-btn" data-action="open-sunday-reset" style="${isSunday ? 'border-color:var(--gold);color:var(--gold);' : ''}">${isSunday ? '★ Sunday Reset (2m)' : 'Sunday Reset'}</button>
+              </div>
+            </div>
+
+            <div class="calm-score-mini" title="Today's completion score">
+              <svg viewBox="0 0 78 78">
+                <circle class="score-ring-bg" cx="39" cy="39" r="${r}" />
+                <circle class="score-ring-val" cx="39" cy="39" r="${r}" stroke-dasharray="${circ.toFixed(1)}" stroke-dashoffset="${dashOffset.toFixed(1)}" />
+              </svg>
+              <div class="score-ring-text">
+                <span class="score-pct display-num" id="daily-score-pct">${score}%</span>
+              </div>
+            </div>
+          </div>
+
+          <!-- 1 Universal Quick Capture Bar -->
+          <form id="universal-capture-form" class="universal-capture-form">
+            <input
+              type="text"
+              id="universal-capture-input"
+              class="universal-capture-input"
+              placeholder="Capture anything — 'dentist 14:30 45m', '! Finish PR' (Top 3), or 'buy Greek yogurt'..."
+              autocomplete="off"
+            />
+            <button type="submit" class="pill-btn pill-btn-blue" id="universal-capture-btn" style="padding:10px 18px;">Add</button>
+          </form>
+        </section>
+
+        <!-- ZONE 2: Clean 2-Column Focus & Daily Rhythm -->
+        <section class="calm-main-grid">
+          <!-- Left: Top 3 + Today's Schedule -->
+          <div class="bento-card" style="padding:18px 20px;">
+            <div class="calm-card-section">
+              <div class="card-head" style="margin-bottom:2px;">
+                <span class="micro-label">Top 3 Priorities</span>
+                <span class="micro-meta tabular">${day.top3.filter((p) => p.done).length}/3</span>
+              </div>
+              <div class="top3-list">
+                ${day.top3
                   .map(
-                    (m) => `
-                      <div class="milestone-row ${m.done ? 'is-done' : ''}">
-                        <button class="circle-check ${m.done ? 'is-done' : ''}" data-action="toggle-milestone" data-gid="${esc(featuredGoal.id)}" data-mid="${esc(m.id)}">${checkSvg}</button>
-                        <span>${esc(m.text)}</span>
+                    (p, i) => `
+                      <div class="top3-row ${p.done ? 'is-done' : ''}">
+                        <button class="circle-check ${p.done ? 'is-done' : ''}" data-action="toggle-top3" data-idx="${i}" aria-label="Toggle priority ${i + 1}">${checkSvg}</button>
+                        <input type="text" class="top3-input" data-top3-idx="${i}" value="${esc(p.text)}" placeholder="${top3Placeholders[i]}" />
                       </div>
                     `
                   )
                   .join('')}
               </div>
-            `
-            : `<div class="empty-hint" style="margin-top:10px;">Add a 2027 goal and star it to feature here.</div>`
-        }
-      </div>
-    `;
+            </div>
 
-    if (ui.todayMode === 'morning') {
-      return `
-        ${modeBar}
-        <section class="today-top-grid" style="grid-template-columns:repeat(auto-fit,minmax(280px,1fr));">
-          ${heroCard}
-          ${top3Card}
-          ${brainCard}
-        </section>
-        <section class="micro-hub-grid" style="margin-top:0;">
-          ${planCard}
-          <div class="today-left-stack">
-            ${renderMealPrepCardToday(iso)}
-            ${sleepCard}
+            <div class="calm-divider"></div>
+
+            <div class="calm-card-section">
+              <div class="card-head" style="margin-bottom:2px;">
+                <span class="micro-label">Today's Schedule</span>
+                <span class="micro-meta tabular">${doneEvents} of ${todayEvents.length} · click to edit</span>
+              </div>
+              <div class="plan-list">
+                ${
+                  todayEvents.length
+                    ? todayEvents
+                        .map((ev) => {
+                          const a = getArea(ev.area);
+                          return `
+                            <div class="plan-row ${ev.done ? 'is-done' : ''}">
+                              <button class="circle-check ${ev.done ? 'is-done' : ''}" data-action="toggle-event" data-id="${esc(ev.id)}" aria-label="Toggle ${esc(ev.title)}">${checkSvg}</button>
+                              <button class="plan-row-main" data-action="edit-event" data-id="${esc(ev.id)}" title="Click to edit time or details">
+                                <span class="plan-time">${D.formatHourFull(ev.startHour)}</span>
+                                <span class="row-title">${esc(ev.title)}</span>
+                              </button>
+                              <span class="tag-pill" style="color:${a.color};border-color:${a.color}33;">${a.tag}</span>
+                              <button class="row-action-btn" data-action="delete-event" data-id="${esc(ev.id)}" title="Remove">×</button>
+                            </div>
+                          `;
+                        })
+                        .join('')
+                    : `<div class="empty-hint">Open schedule. Type a time in the bar above or apply your Hybrid Template in Week.</div>`
+                }
+              </div>
+            </div>
+          </div>
+
+          <!-- Right: Unified Habits + Compact Quick Log -->
+          <div class="bento-card" style="padding:18px 20px;">
+            <div class="calm-card-section">
+              <div class="card-head" style="margin-bottom:2px;">
+                <span class="micro-label">Daily Habits</span>
+                <span class="micro-meta tabular">${doneHabits}/${state.habits.length} today</span>
+              </div>
+              <div class="habit-mini-list">
+                ${
+                  state.habits.length
+                    ? state.habits
+                        .map((h) => {
+                          const done = !!h.completions[iso];
+                          return `
+                            <div class="habit-mini-row ${done ? 'is-done' : ''}">
+                              <button class="circle-check blue-check ${done ? 'is-done' : ''}" data-action="toggle-habit" data-id="${esc(h.id)}" aria-label="Toggle ${esc(h.name)}">${checkSvg}</button>
+                              <button class="habit-mini-name" style="text-align:left;" data-action="edit-habit" data-id="${esc(h.id)}" title="Click to rename">${esc(h.name)}</button>
+                              <div class="habit-dots">
+                                ${weekDates.map((d) => `<span class="habit-dot ${h.completions[d] ? 'is-on' : ''}"></span>`).join('')}
+                              </div>
+                              <button class="row-action-btn" data-action="delete-habit" data-id="${esc(h.id)}" title="Delete habit">×</button>
+                            </div>
+                          `;
+                        })
+                        .join('')
+                    : `<div class="empty-hint">Add 3–4 daily anchors below.</div>`
+                }
+              </div>
+              <form id="quick-habit-form" style="margin-top:4px;">
+                <input type="text" id="quick-habit-input" class="ghost-input" style="padding:7px 10px;font-size:0.78rem;" placeholder="+ Add daily habit..." />
+              </form>
+            </div>
+
+            <div class="calm-divider"></div>
+
+            <div class="calm-card-section">
+              <div class="card-head" style="margin-bottom:2px;">
+                <span class="micro-label">Quick Log</span>
+                <span class="micro-meta">5:30am wake · 9:45pm bed</span>
+              </div>
+              <div class="quick-log-list">
+                <div class="quick-log-row">
+                  <div class="quick-log-info">
+                    <div class="quick-log-title"><span>Water</span><span class="quick-log-val display-num">${day.water || 0}/${wGoal}</span></div>
+                    <div class="thin-track" style="height:4px;margin-top:2px;"><div class="thin-fill" style="width:${Math.min(100, Math.round(((day.water || 0) / wGoal) * 100))}%;"></div></div>
+                  </div>
+                  <div class="quick-log-actions">
+                    <button class="pill-btn" data-action="step-water" data-delta="-1" aria-label="Decrease water">−</button>
+                    <button class="pill-btn" id="water-plus-btn" data-action="step-water" data-delta="1" aria-label="Add cup of water">+1</button>
+                  </div>
+                </div>
+
+                <div class="quick-log-row">
+                  <div class="quick-log-info">
+                    <div class="quick-log-title">
+                      <span>Sleep</span>
+                      <span class="quick-log-val display-num">${day.sleep != null ? `${day.sleep.toFixed(1)}h` : '—'}</span>
+                      <span style="font-size:0.7rem;color:${day.sleep >= 7.5 ? 'var(--green)' : day.sleep >= 6 ? 'var(--gold)' : 'var(--text-muted)'};">${sleepCycleBadge}</span>
+                    </div>
+                    <div class="quick-log-sub tabular">${sleepAvg ? `Avg ${sleepAvg}h (${loggedSleeps.length}d) · ` : ''}5 cyc 10:00pm · 4 cyc 11:30pm</div>
+                  </div>
+                  <div class="quick-log-actions">
+                    <button class="pill-btn" data-action="step-sleep" data-delta="-0.5">−0.5</button>
+                    <button class="pill-btn" data-action="step-sleep" data-delta="0.5">+0.5</button>
+                  </div>
+                </div>
+
+                <div class="quick-log-row">
+                  <div class="quick-log-info">
+                    <div class="quick-log-title"><span>Move</span><span class="quick-log-val display-num">${day.move || 0}/${moveGoal}m</span></div>
+                    <div class="thin-track" style="height:4px;margin-top:2px;"><div class="thin-fill" style="width:${Math.min(100, Math.round(((day.move || 0) / moveGoal) * 100))}%;"></div></div>
+                  </div>
+                  <div class="quick-log-actions">
+                    <button class="pill-btn" data-action="step-move" data-delta="-10">−10</button>
+                    <button class="pill-btn" id="move-plus10-btn" data-action="step-move" data-delta="15">+15</button>
+                  </div>
+                </div>
+
+                <div class="quick-log-row">
+                  <div class="quick-log-info">
+                    <div class="quick-log-title">
+                      <span>Read</span>
+                      <span class="quick-log-val display-num">${rPages}/${rGoal}p</span>
+                    </div>
+                    <div class="quick-log-sub tabular">
+                      <button style="color:var(--gold);padding:0;font-size:0.7rem;font-weight:600;" data-action="edit-book-title" title="Click to change book">${esc(state.profile.currentBook || 'Atomic Habits')}</button>
+                      · ${weeklyReadingTotal}p this wk
+                    </div>
+                  </div>
+                  <div class="quick-log-actions">
+                    <button class="pill-btn" data-action="step-reading" data-delta="-5">−5</button>
+                    <button class="pill-btn" id="read-plus5-btn" data-action="step-reading" data-delta="5">+5</button>
+                  </div>
+                </div>
+
+                <div class="compact-checkin-row">
+                  <div>
+                    <div class="micro-label" style="font-size:0.64rem;">Mood</div>
+                    <div class="compact-dots">
+                      ${moodLabels.map((lbl, i) => `<button class="compact-dot-btn ${day.mood === i + 1 ? 'is-active' : ''}" data-action="set-checkin" data-field="mood" data-val="${i + 1}">${lbl}</button>`).join('')}
+                    </div>
+                  </div>
+                  <div>
+                    <div class="micro-label" style="font-size:0.64rem;">Energy</div>
+                    <div class="compact-dots">
+                      ${moodLabels.map((lbl, i) => `<button class="compact-dot-btn ${day.energy === i + 1 ? 'is-active' : ''}" data-action="set-checkin" data-field="energy" data-val="${i + 1}">${lbl}</button>`).join('')}
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            ${isEvening && !ui.moreTodayOpen ? oneLineInline : ''}
           </div>
         </section>
-      `;
-    }
 
-    if (ui.todayMode === 'evening') {
-      return `
-        ${modeBar}
-        <section class="today-top-grid" style="grid-template-columns:repeat(auto-fit,minmax(260px,1fr));">
-          ${scoreCard}
-          ${sleepCard}
-          ${checkinCard}
+        <!-- ZONE 3: Collapsible "More Today" Drawer (The List, Streaks, Journal & Goal) -->
+        <section>
+          <button class="more-today-toggle" id="toggle-more-today-btn" data-action="toggle-more-today" aria-expanded="${ui.moreTodayOpen ? 'true' : 'false'}">
+            <span>More Today · ${openTodos} on The List · ${state.streaks.length} Streaks · Journal${featuredGoal ? ` · ${esc(featuredGoal.title.slice(0, 28))}${featuredGoal.title.length > 28 ? '…' : ''}` : ''}</span>
+            <span>${ui.moreTodayOpen ? 'Hide ▴' : 'Open ▾'}</span>
+          </button>
+
+          ${
+            ui.moreTodayOpen
+              ? `
+                <div class="today-bottom-grid" style="margin-top:12px;">
+                  <!-- THE LIST -->
+                  <div class="bento-card">
+                    <div class="card-head">
+                      <span class="micro-label">The List</span>
+                      <span class="micro-meta tabular">${openTodos} open · ${doneTodos} done</span>
+                    </div>
+                    <div class="todo-list">
+                      ${
+                        state.todos.length
+                          ? state.todos
+                              .map((td) => {
+                                const a = getArea(td.area);
+                                return `
+                                  <div class="todo-row ${td.done ? 'is-done' : ''}">
+                                    <button class="circle-check ${td.done ? 'is-done' : ''}" data-action="toggle-todo" data-id="${esc(td.id)}" aria-label="Toggle ${esc(td.title)}">${checkSvg}</button>
+                                    <span class="row-title">${esc(td.title)}</span>
+                                    <button class="tag-pill" data-action="cycle-todo-area" data-id="${esc(td.id)}" title="Click to change category" style="color:${a.color};border-color:${a.color}40;">${a.tag}</button>
+                                    <button class="row-action-btn" data-action="todo-to-today" data-id="${esc(td.id)}" title="Schedule into next free slot today">+</button>
+                                    <button class="row-action-btn" data-action="delete-todo" data-id="${esc(td.id)}" title="Remove">×</button>
+                                  </div>
+                                `;
+                              })
+                              .join('')
+                          : `<div class="empty-hint">Clear inbox. Type untimed tasks into the capture bar above.</div>`
+                      }
+                    </div>
+                  </div>
+
+                  <!-- STREAKS -->
+                  <div class="bento-card">
+                    <div class="card-head">
+                      <span class="micro-label">Streaks</span>
+                      <span class="micro-meta">auto-counted</span>
+                    </div>
+                    <div style="display:flex;flex-direction:column;gap:8px;margin-bottom:10px;">
+                      ${
+                        state.streaks.length
+                          ? state.streaks
+                              .map((st) => {
+                                const days = streakDays(st);
+                                const best = Math.max(st.best || 0, days);
+                                const ladder = [7, 14, 30, 60, 100, 365];
+                                const nextG = ladder.find((n) => n > days) || days + 30;
+                                const toGo = Math.max(0, nextG - days);
+                                return `
+                                  <div class="streak-item">
+                                    <div class="streak-days-num display-num">${days}</div>
+                                    <div class="streak-info">
+                                      <button class="streak-title" style="text-align:left;" data-action="edit-streak" data-id="${esc(st.id)}" title="Click to edit">${esc(st.name)}</button>
+                                      <div class="streak-sub tabular">${toGo}d to ${nextG} · best ${best}</div>
+                                    </div>
+                                    <button class="pill-btn" data-action="reset-streak" data-id="${esc(st.id)}">Slipped</button>
+                                    <button class="row-action-btn" data-action="delete-streak" data-id="${esc(st.id)}" title="Delete streak">×</button>
+                                  </div>
+                                `;
+                              })
+                              .join('')
+                          : `<div class="empty-hint">Track a clean streak below.</div>`
+                      }
+                    </div>
+                    <form id="streak-add-form" style="margin-top:auto;">
+                      <input type="text" id="streak-add-input" class="ghost-input" placeholder="Start one: no takeaway lunch" />
+                    </form>
+                  </div>
+
+                  <!-- ONE LINE A DAY + 2027 GOAL LINK -->
+                  <div class="bento-card">
+                    <div class="card-head">
+                      <span class="micro-label">One Line A Day</span>
+                      <button class="pill-btn" data-tab="goals">2027 Goals →</button>
+                    </div>
+                    <form id="oneline-form">
+                      <input type="text" id="oneline-input" class="ghost-input" value="${esc(day.oneLine || '')}" placeholder="What is worth remembering about today?" />
+                    </form>
+                    <div class="oneline-archive">
+                      ${archiveEntries
+                        .map(
+                          (k) => `
+                            <div class="oneline-entry">
+                              <span class="oneline-date">${esc(D.shortDateNum(k))}</span>
+                              <span>${esc(state.days[k].oneLine)}</span>
+                            </div>
+                          `
+                        )
+                        .join('')}
+                    </div>
+                  </div>
+                </div>
+              `
+              : ''
+          }
         </section>
-        <section class="today-bottom-grid" style="margin-top:0;">
-          ${habitsCard}
-          ${readingCard}
-          ${oneLineCard}
-        </section>
-        <section class="micro-hub-grid">
-          ${streaksCard}
-          ${renderFinancePulseCard()}
-        </section>
-      `;
-    }
-
-    return `
-      ${modeBar}
-      <section class="today-top-grid">
-        ${heroCard}
-        ${scoreCard}
-        ${brainCard}
-        ${top3Card}
-      </section>
-
-      <section class="today-body-grid">
-        <div class="today-left-stack">
-          ${planCard}
-          ${todoCard}
-        </div>
-        <div class="today-right-grid">
-          ${waterCard}
-          ${sleepCard}
-          ${moveCard}
-          ${habitsCard}
-          ${readingCard}
-          ${checkinCard}
-        </div>
-      </section>
-
-      <section class="micro-hub-grid">
-        ${renderMealPrepCardToday(iso)}
-        ${renderFinancePulseCard()}
-      </section>
-
-      <section class="today-bottom-grid">
-        ${streaksCard}
-        ${oneLineCard}
-        ${goalCard}
-      </section>
+      </div>
     `;
   }
 
@@ -1794,10 +1752,19 @@
         ${renderFinancePulseCard()}
       </section>
 
+      ${renderSyncCard()}
+
       <section class="bento-card" style="gap:14px;">
         <div class="card-head" style="margin-bottom:0;">
           <span class="micro-label">Personalize, Theme &amp; Smart Backups</span>
-          <span class="micro-meta">${lastBackupLabel} · 100% local</span>
+          <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+            <div class="theme-dots" title="Quick palette switch">
+              <button class="theme-dot ${state.profile.theme === 'obsidian' ? 'is-active' : ''}" data-set-theme="obsidian" style="background:#0D121B;" title="Obsidian Midnight" aria-label="Obsidian Midnight theme"></button>
+              <button class="theme-dot ${state.profile.theme === 'botanical-dark' ? 'is-active' : ''}" data-set-theme="botanical-dark" style="background:#1E4A39;" title="Fresh Botanical Night" aria-label="Fresh Botanical Night theme"></button>
+              <button class="theme-dot ${state.profile.theme === 'botanical-linen' ? 'is-active' : ''}" data-set-theme="botanical-linen" style="background:#EAE2D1;" title="Fresh Botanical Linen" aria-label="Fresh Botanical Linen theme"></button>
+            </div>
+            <span class="micro-meta">${lastBackupLabel} · 100% local</span>
+          </div>
         </div>
         <form id="me-prefs-form" class="me-settings-grid">
           <div>
@@ -1846,6 +1813,7 @@
   function render() {
     applyTheme(state.profile.theme);
     updateBackupBadge();
+    updateSyncBadge();
     const brand = document.getElementById('brand-title');
     if (brand) brand.textContent = `${(state.profile.name || 'MY').toUpperCase()}'S 2027 PLANNER`;
 
@@ -2189,6 +2157,19 @@
       case 'set-today-mode':
         ui.todayMode = el.getAttribute('data-mode');
         render();
+        break;
+      case 'toggle-more-today':
+        ui.moreTodayOpen = !ui.moreTodayOpen;
+        render();
+        break;
+      case 'edit-book-title':
+        openModal(`
+          <div class="card-head" style="margin-bottom:0;"><span class="micro-label">Current Book</span><button class="mini-icon-btn" data-action="close-modal">×</button></div>
+          <form id="modal-book-form" style="display:flex;flex-direction:column;gap:12px;">
+            <input type="text" name="book" class="ghost-input" value="${esc(state.profile.currentBook || 'Atomic Habits')}" placeholder="Book title..." required />
+            <div style="display:flex;justify-content:flex-end;gap:8px;"><button type="button" class="pill-btn" data-action="close-modal">Cancel</button><button type="submit" class="pill-btn pill-btn-blue">Save</button></div>
+          </form>
+        `);
         break;
       case 'cycle-today-mode': {
         const next = cycleDayMode(ui.selectedDate);
@@ -2660,6 +2641,51 @@
         }
         break;
       }
+      case 'open-sync-settings':
+        ui.tab = 'me';
+        render();
+        setTimeout(() => {
+          const card = document.getElementById('cloud-sync-card');
+          if (card) card.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        }, 40);
+        break;
+      case 'toggle-sync-config':
+        ui.showSyncConfig = !ui.showSyncConfig;
+        render();
+        break;
+      case 'sync-google':
+        if (global.PlannerSync) {
+          global.PlannerSync.signInWithGoogle().catch((err) => toast(err.message || 'Google Sign-In failed'));
+        }
+        break;
+      case 'sync-now':
+        if (global.PlannerSync) {
+          global.PlannerSync.pullNow({ force: true }).then((ok) => {
+            if (ok) toast('Sync complete!');
+          });
+        }
+        break;
+      case 'sync-sign-out':
+        if (global.PlannerSync) {
+          global.PlannerSync.signOut().then(() => { render(); toast('Signed out — back to local-only mode.'); });
+        }
+        break;
+      case 'sync-clear-config':
+        if (global.PlannerSync) {
+          global.PlannerSync.clearLocalConfig();
+          ui.showSyncConfig = false;
+          render();
+          toast('Cloud sync disconnected (local data untouched).');
+        }
+        break;
+      case 'sync-resolve-cloud':
+        closeModal();
+        if (global.PlannerSync) global.PlannerSync.resolveConflict('cloud');
+        break;
+      case 'sync-resolve-local':
+        closeModal();
+        if (global.PlannerSync) global.PlannerSync.resolveConflict('local');
+        break;
     }
   });
 
@@ -2727,7 +2753,41 @@
     const f = e.target;
     e.preventDefault();
 
-    if (f.id === 'today-plan-form') {
+    if (f.id === 'universal-capture-form') {
+      const inp = document.getElementById('universal-capture-input');
+      const rawText = (inp ? inp.value : '').trim();
+      if (!rawText) return;
+      if (rawText.startsWith('!')) {
+        const text = rawText.replace(/^!+\s*/, '').trim();
+        if (!text) return;
+        const day = ensureDay(ui.selectedDate);
+        const emptySlot = day.top3.find((p) => !p.text.trim());
+        if (emptySlot) {
+          emptySlot.text = text;
+          emptySlot.done = false;
+          save(); render(); toast('Pinned to Top 3!');
+        } else {
+          state.todos.unshift({ id: uid('td'), title: text, area: inferArea(text), done: false });
+          save(); render(); toast('Top 3 is full — added to The List.');
+        }
+        return;
+      }
+      const parsed = parseNaturalLine(rawText, ui.selectedDate);
+      if (!parsed) return;
+      if (parsed.kind === 'events') {
+        if (parsed.recurringRule) state.recurringRules.push(parsed.recurringRule);
+        state.events.push(...parsed.items);
+        save(); render();
+        toast(`Scheduled ${parsed.items.length} block${parsed.items.length > 1 ? 's' : ''}${parsed.recurringRule ? ' (repeats weekly)' : ''}!`);
+      } else {
+        state.todos.unshift(parsed.item);
+        save(); render();
+        toast('Added to The List (under More Today).');
+      }
+    } else if (f.id === 'modal-book-form') {
+      const val = f.elements.book.value.trim();
+      if (val) { state.profile.currentBook = val; save(); closeModal(); render(); }
+    } else if (f.id === 'today-plan-form') {
       const inp = document.getElementById('today-plan-input');
       const parsed = parseNaturalLine(inp.value, ui.selectedDate);
       if (parsed) {
@@ -2873,6 +2933,27 @@
     } else if (f.id === 'modal-edit-leaf') {
       const n = state.focusMap.nodes.find((x) => x.id === ui.mapActiveNodeId);
       if (n) { n.children[Number(f.elements.idx.value)] = f.elements.title.value.trim(); save(); closeModal(); render(); }
+    } else if (f.id === 'sync-config-form') {
+      const fd = new FormData(f);
+      if (global.PlannerSync) {
+        global.PlannerSync.saveLocalConfig(fd.get('url'), fd.get('anonKey'))
+          .then(() => {
+            ui.showSyncConfig = false;
+            render();
+            toast('Supabase connected! Sign in to start syncing.');
+          })
+          .catch((err) => toast(err.message || 'Could not save config'));
+      }
+    } else if (f.id === 'sync-magic-form') {
+      const email = f.elements.email.value.trim();
+      if (global.PlannerSync) {
+        global.PlannerSync.signInWithMagicLink(email)
+          .then(() => {
+            f.reset();
+            toast(`Magic link sent to ${email} — check your inbox!`);
+          })
+          .catch((err) => toast(err.message || 'Magic link failed'));
+      }
     } else if (f.id === 'me-prefs-form') {
       state.profile.name = document.getElementById('pref-name').value.trim() || 'Huy';
       state.profile.motto = document.getElementById('pref-motto').value.trim() || state.profile.motto;
@@ -2886,6 +2967,25 @@
   });
 
   document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeModal(); });
+
+  if (global.PlannerSync) {
+    global.PlannerSync.init({
+      getState: () => state,
+      onApplyRemote: (nextState) => {
+        state = nextState;
+        save({ preserveUpdatedAt: true, skipSync: true });
+        render();
+      },
+      onConflict: (conflict) => openSyncConflictModal(conflict),
+      onStatusChange: () => {
+        updateSyncBadge();
+        if (ui.tab === 'me' && !document.activeElement?.closest('#cloud-sync-card')) {
+          render();
+        }
+      },
+      onToast: (msg) => toast(msg),
+    });
+  }
 
   updateClock();
   setInterval(updateClock, 15000);
